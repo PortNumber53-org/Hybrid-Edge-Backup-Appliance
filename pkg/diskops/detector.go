@@ -49,6 +49,27 @@ func (d *Detector) Stop() {
 }
 
 func (d *Detector) monitor(ctx context.Context) {
+	eventsCh := make(chan string, 32)
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case raw, ok := <-eventsCh:
+				if !ok {
+					return
+				}
+				d.parseAndDispatch(raw)
+			}
+		}
+	}()
+	defer func() {
+		close(eventsCh)
+		<-workerDone
+	}()
+
 	for {
 		cmd := exec.CommandContext(ctx, "udevadm", "monitor",
 			"--kernel", "--subsystem-match=block", "--property")
@@ -87,7 +108,11 @@ func (d *Detector) monitor(ctx context.Context) {
 			if strings.Contains(content, "\n\n") {
 				events := strings.Split(content, "\n\n")
 				for _, raw := range events[:len(events)-1] {
-					d.parseAndDispatch(raw)
+					select {
+					case eventsCh <- raw:
+					case <-ctx.Done():
+						return
+					}
 				}
 				block.Reset()
 				block.WriteString(events[len(events)-1])
